@@ -1,7 +1,7 @@
 /**
  * Roche Plugin: Gmail 角色真实邮箱 (roche-gmail)
  * Author: 温语初
- * Version: 1.0.0
+ * Version: 1.0.1
  *
  * 功能概览：
  * 1. 全原生 Gmail 风格 App 页面（收件箱 / 已发送 / 星标 / 搜索 / 按角色筛选 / 信纸详情）
@@ -218,13 +218,21 @@
   }
 
   async function loadSettings(roche) {
-    const saved = await roche.storage.get(STORAGE_KEYS.SETTINGS);
-    return Object.assign({}, DEFAULT_SETTINGS, saved && typeof saved === "object" ? saved : {});
+    try {
+      const saved = roche && roche.storage ? await roche.storage.get(STORAGE_KEYS.SETTINGS) : null;
+      return Object.assign({}, DEFAULT_SETTINGS, saved && typeof saved === "object" ? saved : {});
+    } catch (_) {
+      return Object.assign({}, DEFAULT_SETTINGS);
+    }
   }
 
   async function loadEmails(roche) {
-    const list = await roche.storage.get(STORAGE_KEYS.EMAILS);
-    return Array.isArray(list) ? list : [];
+    try {
+      const list = roche && roche.storage ? await roche.storage.get(STORAGE_KEYS.EMAILS) : null;
+      return Array.isArray(list) ? list : [];
+    } catch (_) {
+      return [];
+    }
   }
 
   async function saveEmails(roche, emails) {
@@ -510,6 +518,9 @@
       }
       .roche-plugin-roche-gmail * {
         box-sizing: border-box;
+      }
+      .roche-plugin-roche-gmail [hidden] {
+        display: none !important;
       }
       .roche-plugin-roche-gmail .gm-topbar {
         flex: 0 0 auto;
@@ -960,7 +971,7 @@
   window.RochePlugin.register({
     id: PLUGIN_ID,
     name: "Gmail 角色真实邮箱",
-    version: "1.0.0",
+    version: "1.0.1",
 
     /* ---- 主聊天工具与 Gmail 特殊消息卡片 ---- */
     chat: {
@@ -1805,11 +1816,12 @@
 
           /* ---- 检查每日来信（到点后点开自动发一封） ---- */
           if (settings.dailyEnabled && characters.length) {
-            const today = fmtDate(Date.now());
-            const nowClock = fmtClock(Date.now());
-            const lastDate = await roche.storage.get(STORAGE_KEYS.DAILY_LAST_DATE);
-            if (lastDate !== today && nowClock >= (settings.dailyTime || "21:00")) {
-              await roche.storage.set(STORAGE_KEYS.DAILY_LAST_DATE, today);
+            try {
+              const today = fmtDate(Date.now());
+              const nowClock = fmtClock(Date.now());
+              const lastDate = await roche.storage.get(STORAGE_KEYS.DAILY_LAST_DATE);
+              if (lastDate !== today && nowClock >= (settings.dailyTime || "21:00")) {
+                await roche.storage.set(STORAGE_KEYS.DAILY_LAST_DATE, today);
               generateAndDeliver({
                 charId: settings.dailyCharId || characters[0].id,
                 senderNameMode: settings.dailySenderMode || "char_choice",
@@ -1818,7 +1830,8 @@
                 syncCardToChat: settings.syncCardToChat !== false,
                 isDaily: true
               });
-            }
+              }
+            } catch (_) {}
           }
 
           container._rocheGmailCleanup = () => {
