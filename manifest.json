@@ -1,7 +1,7 @@
 {
   "id": "roche-gmail",
   "name": "Gmail 角色真实邮箱",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "description": "高还原 Gmail 风格的角色真实邮箱插件。支持通过 EmailJS 向你的真实邮箱投递角色来信，支持在 Noir 主聊天中由角色自主调用工具发信并保留可点击的 Gmail 邮件卡片，支持读取最近 50 条聊天、长短期记忆、有效世界书与会话绑定面具，支持双语译文、双向回信与每日开屏来信。",
   "author": "温语初",
   "entry": "https://raw.githubusercontent.com/a00234735-max/roche-gmail/main/roche-gmail.js",

@@ -1,7 +1,7 @@
 /**
  * Roche Plugin: Gmail 角色真实邮箱 (roche-gmail)
  * Author: 温语初
- * Version: 1.0.1
+ * Version: 1.0.2
  *
  * 功能概览：
  * 1. 全原生 Gmail 风格 App 页面（收件箱 / 已发送 / 星标 / 搜索 / 按角色筛选 / 信纸详情）
@@ -217,26 +217,92 @@
     };
   }
 
-  async function loadSettings(roche) {
+  const SHARED_LS_PREFIX = "roche_plugin_roche_gmail_shared_v1_";
+  const sharedMemCache = {};
+
+  function readSharedMirror(key) {
     try {
-      const saved = roche && roche.storage ? await roche.storage.get(STORAGE_KEYS.SETTINGS) : null;
-      return Object.assign({}, DEFAULT_SETTINGS, saved && typeof saved === "object" ? saved : {});
-    } catch (_) {
-      return Object.assign({}, DEFAULT_SETTINGS);
+      if (typeof localStorage !== "undefined") {
+        const raw = localStorage.getItem(SHARED_LS_PREFIX + key);
+        if (raw) return JSON.parse(raw);
+      }
+    } catch (_) {}
+    return sharedMemCache[key] !== undefined ? sharedMemCache[key] : null;
+  }
+
+  function writeSharedMirror(key, value) {
+    sharedMemCache[key] = value;
+    try {
+      if (typeof localStorage !== "undefined") {
+        if (value == null) localStorage.removeItem(SHARED_LS_PREFIX + key);
+        else localStorage.setItem(SHARED_LS_PREFIX + key, JSON.stringify(value));
+      }
+    } catch (_) {}
+  }
+
+  function mergeEmailLists(a, b) {
+    const map = new Map();
+    [...(Array.isArray(a) ? a : []), ...(Array.isArray(b) ? b : [])].forEach((item) => {
+      if (!item || !item.id) return;
+      const prev = map.get(item.id);
+      if (!prev || (item.at || 0) >= (prev.at || 0)) {
+        map.set(item.id, item);
+      }
+    });
+    return Array.from(map.values())
+      .sort((x, y) => (y.at || 0) - (x.at || 0))
+      .slice(0, 200);
+  }
+
+  async function loadSettings(roche) {
+    let fromStorage = null;
+    try {
+      fromStorage = roche && roche.storage ? await roche.storage.get(STORAGE_KEYS.SETTINGS) : null;
+    } catch (_) {}
+    const fromMirror = readSharedMirror(STORAGE_KEYS.SETTINGS);
+    const merged = Object.assign(
+      {},
+      DEFAULT_SETTINGS,
+      fromMirror && typeof fromMirror === "object" ? fromMirror : {},
+      fromStorage && typeof fromStorage === "object" ? fromStorage : {}
+    );
+    // If scoped roche.storage lacked EmailJS fields (e.g. chat.tools scope vs app scope), fall back to mirror fields
+    if (!isEmailJsConfigured(merged) && fromMirror && isEmailJsConfigured(fromMirror)) {
+      merged.toEmail = merged.toEmail || fromMirror.toEmail || "";
+      merged.serviceId = merged.serviceId || fromMirror.serviceId || "";
+      merged.templateId = merged.templateId || fromMirror.templateId || "";
+      merged.publicKey = merged.publicKey || fromMirror.publicKey || "";
     }
+    return merged;
+  }
+
+  async function saveSettings(roche, settings) {
+    writeSharedMirror(STORAGE_KEYS.SETTINGS, settings);
+    try {
+      if (roche && roche.storage && typeof roche.storage.set === "function") {
+        await roche.storage.set(STORAGE_KEYS.SETTINGS, settings);
+      }
+    } catch (_) {}
   }
 
   async function loadEmails(roche) {
+    let fromStorage = [];
     try {
       const list = roche && roche.storage ? await roche.storage.get(STORAGE_KEYS.EMAILS) : null;
-      return Array.isArray(list) ? list : [];
-    } catch (_) {
-      return [];
-    }
+      if (Array.isArray(list)) fromStorage = list;
+    } catch (_) {}
+    const fromMirror = readSharedMirror(STORAGE_KEYS.EMAILS);
+    return mergeEmailLists(fromStorage, fromMirror);
   }
 
   async function saveEmails(roche, emails) {
-    await roche.storage.set(STORAGE_KEYS.EMAILS, (emails || []).slice(0, 200));
+    const trimmed = (emails || []).slice(0, 200);
+    writeSharedMirror(STORAGE_KEYS.EMAILS, trimmed);
+    try {
+      if (roche && roche.storage) {
+        await roche.storage.set(STORAGE_KEYS.EMAILS, trimmed);
+      }
+    } catch (_) {}
   }
 
   async function copyToClipboard(text) {
@@ -971,7 +1037,7 @@
   window.RochePlugin.register({
     id: PLUGIN_ID,
     name: "Gmail 角色真实邮箱",
-    version: "1.0.1",
+    version: "1.0.2",
 
     /* ---- 主聊天工具与 Gmail 特殊消息卡片 ---- */
     chat: {
@@ -1033,8 +1099,19 @@
               try {
                 await sendViaEmailJs(settings, mailObj);
                 mailObj.delivered = true;
+                if (roche && roche.ui && typeof roche.ui.toast === "function") {
+                  roche.ui.toast("✉️ 「" + mailObj.fromName + "」的真实邮件已送达 " + settings.toEmail);
+                }
               } catch (err) {
                 mailObj.deliverError = (err && err.message) || "真实投递失败";
+                if (roche && roche.ui && typeof roche.ui.toast === "function") {
+                  roche.ui.toast("⚠ 真实邮件投递失败：" + mailObj.deliverError);
+                }
+              }
+            } else {
+              mailObj.deliverError = "未配置 EmailJS";
+              if (roche && roche.ui && typeof roche.ui.toast === "function") {
+                roche.ui.toast("⚠ 请先打开 Gmail App 保存一次 EmailJS 配置，才能同步发真实邮件");
               }
             }
 
@@ -1090,8 +1167,11 @@
           async onAction(message, action, payload, roche) {
             if (action === "open_mail") {
               const mailId = (payload && payload.mailId) || (message.cardData && message.cardData.mailId) || "";
-              if (mailId && roche && roche.storage) {
-                await roche.storage.set(STORAGE_KEYS.PENDING_OPEN_MAIL, mailId);
+              if (mailId) {
+                writeSharedMirror(STORAGE_KEYS.PENDING_OPEN_MAIL, mailId);
+                if (roche && roche.storage) {
+                  try { await roche.storage.set(STORAGE_KEYS.PENDING_OPEN_MAIL, mailId); } catch (_) {}
+                }
               }
               if (roche && roche.ui && typeof roche.ui.openApp === "function") {
                 roche.ui.openApp(APP_ID);
@@ -1751,7 +1831,7 @@
 
                 m.querySelector("#st-save").onclick = async () => {
                   settings = Object.assign({}, settings, collect());
-                  await roche.storage.set(STORAGE_KEYS.SETTINGS, settings);
+                  await saveSettings(roche, settings);
                   closeModal();
                   renderList();
                   roche.ui.toast("配置已保存");
@@ -1771,7 +1851,7 @@
                       dateLabel: fmtDate(Date.now()) + " " + fmtClock(Date.now())
                     });
                     settings = Object.assign({}, settings, cfg);
-                    await roche.storage.set(STORAGE_KEYS.SETTINGS, settings);
+                    await saveSettings(roche, settings);
                     roche.ui.toast("✓ 测试邮件发送成功，请查收邮箱");
                   } catch (e) {
                     roche.ui.toast((e && e.message) || "测试发送失败");
@@ -1805,9 +1885,12 @@
 
           /* ---- 如果是从聊天卡片点进来的，直接定位到该封邮件 ---- */
           try {
-            const pendingId = await roche.storage.get(STORAGE_KEYS.PENDING_OPEN_MAIL);
+            let pendingId = null;
+            try { pendingId = await roche.storage.get(STORAGE_KEYS.PENDING_OPEN_MAIL); } catch (_) {}
+            if (!pendingId) pendingId = readSharedMirror(STORAGE_KEYS.PENDING_OPEN_MAIL);
             if (pendingId) {
-              await roche.storage.delete(STORAGE_KEYS.PENDING_OPEN_MAIL);
+              writeSharedMirror(STORAGE_KEYS.PENDING_OPEN_MAIL, null);
+              try { await roche.storage.delete(STORAGE_KEYS.PENDING_OPEN_MAIL); } catch (_) {}
               if (emails.some((m) => m.id === pendingId)) {
                 openDetail(pendingId);
               }
